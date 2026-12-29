@@ -17,6 +17,19 @@ public interface WorkoutSessionRepository extends JpaRepository<WorkoutSession, 
     @EntityGraph(attributePaths = {"trainer", "workoutType"})
     List<WorkoutSession> findAllByOrderByStartTimeAscIdAsc();
 
+    @EntityGraph(attributePaths = {"trainer", "workoutType"})
+    @Query("""
+            select s from WorkoutSession s
+            where s.workoutType.id = :workoutTypeId
+              and s.startTime >= :from and s.endTime <= :to
+              and s.startTime > :now
+              and s.bookedCount < s.maxCapacity
+            order by s.startTime, s.id
+            """)
+    List<WorkoutSession> findAvailable(@Param("workoutTypeId") Long workoutTypeId,
+                                       @Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
+                                       @Param("now") LocalDateTime now);
+
     // The row stays locked until the surrounding transaction ends.
     // Lock order: Trainer -> Member -> WorkoutSession, so the workout session is always locked last.
     @Lock(LockModeType.PESSIMISTIC_WRITE)

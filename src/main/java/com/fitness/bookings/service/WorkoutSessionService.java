@@ -12,6 +12,7 @@ import com.fitness.bookings.mapper.WorkoutSessionMapper;
 import com.fitness.bookings.repository.TrainerLockRepository;
 import com.fitness.bookings.repository.WorkoutSessionRepository;
 import com.fitness.bookings.repository.WorkoutTypeRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,6 +49,14 @@ public class WorkoutSessionService {
 
     public WorkoutSessionResponse getById(Long id) {
         return workoutSessionMapper.toResponse(findSession(id));
+    }
+
+    public List<WorkoutSessionResponse> findAvailable(Long workoutTypeId, LocalDateTime from, LocalDateTime to) {
+        if (!from.isBefore(to)) {
+            throw new BadRequestException("The from time must be before to");
+        }
+        return workoutSessionRepository.findAvailable(workoutTypeId, from, to, LocalDateTime.now())
+                .stream().map(workoutSessionMapper::toResponse).toList();
     }
 
     @Transactional
@@ -104,7 +113,12 @@ public class WorkoutSessionService {
         if (existing.getBookedCount() > 0) {
             throw new BusinessConflictException("Workout session with bookings cannot be deleted");
         }
-        workoutSessionRepository.delete(existing);
+        try {
+            workoutSessionRepository.delete(existing);
+            workoutSessionRepository.flush();
+        } catch (DataIntegrityViolationException exception) {
+            throw new BusinessConflictException("Workout session with booking history cannot be deleted");
+        }
     }
 
     private WorkoutSession findSession(Long id) {
