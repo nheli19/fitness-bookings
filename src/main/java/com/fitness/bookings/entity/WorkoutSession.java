@@ -95,6 +95,9 @@ public class WorkoutSession {
     }
 
     public void setMaxCapacity(int maxCapacity) {
+        if (maxCapacity < bookedCount) {
+            throw new IllegalStateException("Max capacity cannot be less than the booked count");
+        }
         this.maxCapacity = maxCapacity;
     }
 
@@ -102,8 +105,24 @@ public class WorkoutSession {
         return bookedCount;
     }
 
-    public void setBookedCount(int bookedCount) {
-        this.bookedCount = bookedCount;
+    public boolean hasFreeSpot() {
+        return bookedCount < maxCapacity;
+    }
+
+    // Call only while the session row is locked with findByIdForUpdate.
+    public void reserveSpot() {
+        if (!hasFreeSpot()) {
+            throw new IllegalStateException("Workout session has no free spots");
+        }
+        bookedCount++;
+    }
+
+    // Call only while the session row is locked with findByIdForUpdate.
+    public void releaseSpot() {
+        if (bookedCount == 0) {
+            throw new IllegalStateException("Workout session has no reserved spots");
+        }
+        bookedCount--;
     }
 
     public Long getVersion() {

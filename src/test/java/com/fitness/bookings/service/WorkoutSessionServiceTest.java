@@ -158,7 +158,8 @@ class WorkoutSessionServiceTest {
         pilates.setId(21L);
         Trainer other = new Trainer("Mira", "Petrova", "mira@example.com", null, Set.of(pilates));
         other.setId(11L);
-        givenSessionExists();
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         when(trainerLockRepository.findByIdForUpdate(11L)).thenReturn(Optional.of(other));
         when(workoutTypeRepository.findById(21L)).thenReturn(Optional.of(pilates));
         when(workoutSessionRepository.save(any())).then(returnsFirstArg());
@@ -178,7 +179,7 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateValidatesTimes() {
-        givenSessionExists();
+        givenSessionIdExists();
 
         assertUpdateFails(request(START, START, 10), BadRequestException.class, "End time");
     }
@@ -186,7 +187,8 @@ class WorkoutSessionServiceTest {
     @Test
     void updateThrowsWhenTrainerDoesNotLeadWorkoutType() {
         trainer.setWorkoutTypes(Set.of());
-        givenSessionExists();
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
 
         assertUpdateFails(request(START, END, 10), BusinessConflictException.class, "does not lead");
@@ -194,7 +196,8 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateChecksOverlapExcludingCurrentSession() {
-        givenSessionExists();
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
         when(workoutSessionRepository.existsByTrainerIdAndStartTimeBeforeAndEndTimeAfterAndIdNot(
                 TRAINER_ID, END, START, SESSION_ID)).thenReturn(true);
@@ -206,8 +209,9 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateThrowsWhenCapacityDropsBelowBookedCount() {
-        session.setBookedCount(3);
-        givenSessionExists();
+        reserveSpots(3);
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
 
         assertUpdateFails(request(START, END, 2), BusinessConflictException.class, "booked count");
@@ -215,8 +219,9 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateAllowsCapacityEqualToBookedCountWhenTimesAreUnchanged() {
-        session.setBookedCount(3);
-        givenSessionExists();
+        reserveSpots(3);
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
         when(workoutSessionRepository.save(any())).then(returnsFirstArg());
 
@@ -229,8 +234,9 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateThrowsWhenStartChangesAndSessionHasBookings() {
-        session.setBookedCount(1);
-        givenSessionExists();
+        reserveSpots(1);
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
 
         assertUpdateFails(request(START.plusMinutes(5), END, 10), BusinessConflictException.class, "Times");
@@ -238,8 +244,9 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateThrowsWhenEndChangesAndSessionHasBookings() {
-        session.setBookedCount(1);
-        givenSessionExists();
+        reserveSpots(1);
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
 
         assertUpdateFails(request(START, END.plusMinutes(5), 10), BusinessConflictException.class, "Times");
@@ -247,14 +254,15 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateThrowsWhenTrainerIsMissing() {
-        givenSessionExists();
+        givenSessionIdExists();
 
         assertUpdateFails(request(START, END, 10), ResourceNotFoundException.class, "Trainer not found");
     }
 
     @Test
     void updateThrowsWhenWorkoutTypeIsMissing() {
-        givenSessionExists();
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         when(trainerLockRepository.findByIdForUpdate(TRAINER_ID)).thenReturn(Optional.of(trainer));
 
         assertUpdateFails(request(START, END, 10), ResourceNotFoundException.class, "Workout type not found");
@@ -262,7 +270,7 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateThrowsWhenStartIsInThePast() {
-        givenSessionExists();
+        givenSessionIdExists();
 
         assertUpdateFails(request(LocalDateTime.now().minusMinutes(1), END, 10),
                 BadRequestException.class, "Start time");
@@ -270,7 +278,7 @@ class WorkoutSessionServiceTest {
 
     @Test
     void updateThrowsWhenCapacityIsNotPositive() {
-        givenSessionExists();
+        givenSessionIdExists();
 
         assertUpdateFails(request(START, END, 0), BadRequestException.class, "Max capacity must be at least 1");
     }
@@ -280,8 +288,9 @@ class WorkoutSessionServiceTest {
         WorkoutType pilates = new WorkoutType("Pilates", null);
         pilates.setId(21L);
         trainer.setWorkoutTypes(Set.of(yoga, pilates));
-        session.setBookedCount(1);
-        givenSessionExists();
+        reserveSpots(1);
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         when(trainerLockRepository.findByIdForUpdate(TRAINER_ID)).thenReturn(Optional.of(trainer));
         when(workoutTypeRepository.findById(21L)).thenReturn(Optional.of(pilates));
 
@@ -304,8 +313,9 @@ class WorkoutSessionServiceTest {
     }
 
     @Test
-    void updateLocksTrainerBeforeCheckingOverlap() {
-        givenSessionExists();
+    void updateLocksTrainerThenSessionBeforeCheckingOverlap() {
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
         when(workoutSessionRepository.save(any())).then(returnsFirstArg());
 
@@ -313,14 +323,23 @@ class WorkoutSessionServiceTest {
 
         InOrder order = inOrder(trainerLockRepository, workoutSessionRepository);
         order.verify(trainerLockRepository).findByIdForUpdate(TRAINER_ID);
+        order.verify(workoutSessionRepository).findByIdForUpdate(SESSION_ID);
         order.verify(workoutSessionRepository)
                 .existsByTrainerIdAndStartTimeBeforeAndEndTimeAfterAndIdNot(TRAINER_ID, END, START, SESSION_ID);
         order.verify(workoutSessionRepository).save(any());
     }
 
     @Test
+    void updateThrowsWhenSessionIsDeletedBeforeItIsLocked() {
+        givenSessionIdExists();
+        when(trainerLockRepository.findByIdForUpdate(TRAINER_ID)).thenReturn(Optional.of(trainer));
+
+        assertUpdateFails(request(START, END, 10), ResourceNotFoundException.class, "Workout session not found");
+    }
+
+    @Test
     void deleteRemovesSessionWithoutBookings() {
-        givenSessionExists();
+        givenSessionCanBeLocked();
 
         service.delete(SESSION_ID);
 
@@ -329,8 +348,8 @@ class WorkoutSessionServiceTest {
 
     @Test
     void deleteThrowsWhenSessionHasBookings() {
-        session.setBookedCount(1);
-        givenSessionExists();
+        reserveSpots(1);
+        givenSessionCanBeLocked();
 
         assertThatThrownBy(() -> service.delete(SESSION_ID)).isInstanceOf(BusinessConflictException.class);
         verify(workoutSessionRepository, never()).delete(any());
@@ -344,6 +363,20 @@ class WorkoutSessionServiceTest {
 
     private void givenSessionExists() {
         when(workoutSessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    }
+
+    private void givenSessionIdExists() {
+        when(workoutSessionRepository.existsById(SESSION_ID)).thenReturn(true);
+    }
+
+    private void givenSessionCanBeLocked() {
+        when(workoutSessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(session));
+    }
+
+    private void reserveSpots(int count) {
+        for (int i = 0; i < count; i++) {
+            session.reserveSpot();
+        }
     }
 
     private void givenTrainerAndTypeExist() {
