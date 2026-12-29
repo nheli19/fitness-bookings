@@ -70,9 +70,14 @@ public class WorkoutSessionService {
 
     @Transactional
     public WorkoutSessionResponse update(Long id, WorkoutSessionRequest request) {
-        WorkoutSession existing = findSession(id);
+        if (!workoutSessionRepository.existsById(id)) {
+            throw sessionNotFound(id);
+        }
         validateTimesAndCapacity(request);
+
+        // Lock order: trainer first, then workout session.
         Trainer trainer = findTrainerForUpdate(request.trainerId());
+        WorkoutSession existing = findSessionForUpdate(id);
         WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
         validateTrainerLeadsWorkoutType(trainer, workoutType);
         validateBookingRestrictions(existing, request, workoutType);
@@ -95,7 +100,7 @@ public class WorkoutSessionService {
 
     @Transactional
     public void delete(Long id) {
-        WorkoutSession existing = findSession(id);
+        WorkoutSession existing = findSessionForUpdate(id);
         if (existing.getBookedCount() > 0) {
             throw new BusinessConflictException("Workout session with bookings cannot be deleted");
         }
@@ -104,7 +109,12 @@ public class WorkoutSessionService {
 
     private WorkoutSession findSession(Long id) {
         return workoutSessionRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Workout session not found with id: " + id));
+                .orElseThrow(() -> sessionNotFound(id));
+    }
+
+    private WorkoutSession findSessionForUpdate(Long id) {
+        return workoutSessionRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> sessionNotFound(id));
     }
 
     private Trainer findTrainerForUpdate(Long id) {
@@ -159,6 +169,10 @@ public class WorkoutSessionService {
         if (existing.getBookedCount() > 0 && workoutTypeChanged) {
             throw new BusinessConflictException("Workout type of a session with bookings cannot be changed");
         }
+    }
+
+    private ResourceNotFoundException sessionNotFound(Long id) {
+        return new ResourceNotFoundException("Workout session not found with id: " + id);
     }
 
     private BusinessConflictException trainerOverlap(Trainer trainer) {
