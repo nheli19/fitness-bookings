@@ -9,9 +9,8 @@ import java.util.List;
 
 public interface WorkoutSessionRepository extends JpaRepository<WorkoutSession, Long> {
 
-    @Override
     @EntityGraph(attributePaths = {"trainer", "workoutType"})
-    List<WorkoutSession> findAll();
+    List<WorkoutSession> findAllByOrderByStartTimeAscIdAsc();
 
     // Two sessions overlap when existing.start < new.end and existing.end > new.start,
     // so the END of the new session is passed first, followed by its START.

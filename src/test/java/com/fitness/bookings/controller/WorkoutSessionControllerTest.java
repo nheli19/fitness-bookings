@@ -2,11 +2,16 @@ package com.fitness.bookings.controller;
 
 import com.fitness.bookings.dto.WorkoutSessionRequest;
 import com.fitness.bookings.dto.WorkoutSessionResponse;
+import com.fitness.bookings.entity.Trainer;
+import com.fitness.bookings.entity.WorkoutSession;
+import com.fitness.bookings.entity.WorkoutType;
 import com.fitness.bookings.exception.BadRequestException;
 import com.fitness.bookings.exception.BusinessConflictException;
 import com.fitness.bookings.exception.ResourceNotFoundException;
+import com.fitness.bookings.mapper.WorkoutSessionMapper;
 import com.fitness.bookings.service.WorkoutSessionService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.http.MediaType;
@@ -17,6 +22,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.aMapWithSize;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -104,6 +110,30 @@ class WorkoutSessionControllerTest {
                 .andExpect(content().string(""));
 
         verify(workoutSessionService).delete(1L);
+    }
+
+    @Test
+    void createIgnoresBookedCountAndVersionFromClient() throws Exception {
+        when(workoutSessionService.create(any())).thenReturn(RESPONSE);
+
+        mockMvc.perform(post(URL).contentType(MediaType.APPLICATION_JSON).content(jsonWithServerManagedFields()))
+                .andExpect(status().isCreated());
+
+        ArgumentCaptor<WorkoutSessionRequest> captor = ArgumentCaptor.forClass(WorkoutSessionRequest.class);
+        verify(workoutSessionService).create(captor.capture());
+        assertServerManagedFieldsAreIgnored(captor.getValue());
+    }
+
+    @Test
+    void updateIgnoresBookedCountAndVersionFromClient() throws Exception {
+        when(workoutSessionService.update(eq(1L), any())).thenReturn(RESPONSE);
+
+        mockMvc.perform(put(URL + "/1").contentType(MediaType.APPLICATION_JSON).content(jsonWithServerManagedFields()))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<WorkoutSessionRequest> captor = ArgumentCaptor.forClass(WorkoutSessionRequest.class);
+        verify(workoutSessionService).update(eq(1L), captor.capture());
+        assertServerManagedFieldsAreIgnored(captor.getValue());
     }
 
     @Test
@@ -215,6 +245,18 @@ class WorkoutSessionControllerTest {
 
         mockMvc.perform(delete(URL + "/1"))
                 .andExpect(status().isConflict());
+    }
+
+    private static String jsonWithServerManagedFields() {
+        return VALID_JSON.replaceFirst("\\{", "{ \"bookedCount\": 7, \"version\": 42,");
+    }
+
+    private static void assertServerManagedFieldsAreIgnored(WorkoutSessionRequest received) {
+        assertThat(received).isEqualTo(REQUEST);
+
+        WorkoutSession session = new WorkoutSessionMapper().toEntity(received, new Trainer(), new WorkoutType());
+        assertThat(session.getBookedCount()).isZero();
+        assertThat(session.getVersion()).isNull();
     }
 
     private static String json(String title, String startTime, int maxCapacity) {
