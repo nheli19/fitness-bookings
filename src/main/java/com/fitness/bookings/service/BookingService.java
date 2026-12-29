@@ -1,9 +1,11 @@
 package com.fitness.bookings.service;
 
 import com.fitness.bookings.dto.BookingCancellationResponse;
+import com.fitness.bookings.dto.BookingRequest;
 import com.fitness.bookings.dto.BookingResponse;
 import com.fitness.bookings.entity.Booking;
 import com.fitness.bookings.entity.BookingStatus;
+import com.fitness.bookings.entity.Member;
 import com.fitness.bookings.entity.WorkoutSession;
 import com.fitness.bookings.exception.BusinessConflictException;
 import com.fitness.bookings.exception.ResourceNotFoundException;
@@ -24,6 +26,8 @@ import static com.fitness.bookings.entity.BookingStatus.WAITLISTED;
 @Service
 @Transactional(readOnly = true)
 public class BookingService {
+
+    private static final List<BookingStatus> ACTIVE_STATUSES = List.of(CONFIRMED, WAITLISTED);
 
     private final BookingRepository bookingRepository;
     private final MemberRepository memberRepository;
@@ -46,6 +50,29 @@ public class BookingService {
 
     public BookingResponse getById(Long id) {
         return bookingMapper.toResponse(findBooking(id));
+    }
+
+    @Transactional
+    public BookingResponse create(BookingRequest request) {
+        // Lock order: member first, then workout session. All checks run while both locks are held.
+        Long memberId = request.memberId();
+        Member member = memberRepository.findByIdForUpdate(memberId)
+                .orElseThrow(() -> new ResourceNotFoundException("Member not found with id: " + memberId));
+        Long workoutSessionId = request.workoutSessionId();
+        WorkoutSession workout = workoutSessionRepository.findByIdForUpdate(workoutSessionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Workout session not found with id: " + workoutSessionId));
+
+        // Taken after the locks, so the creation times follow the order in which members join the queue.
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        validateBooking(memberId, workout, now);
+
+        BookingStatus status = WAITLISTED;
+        if (workout.hasFreeSpot()) {
+            workout.reserveSpot();
+            status = CONFIRMED;
+        }
+        Booking saved = bookingRepository.save(new Booking(member, workout, status, now));
+        return bookingMapper.toResponse(saved);
     }
 
     @Transactional
@@ -85,6 +112,20 @@ public class BookingService {
         }
         booking.cancel(now);
         return new BookingCancellationResponse(bookingMapper.toResponse(booking), promotedBooking);
+    }
+
+    private void validateBooking(Long memberId, WorkoutSession workout, LocalDateTime now) {
+        if (!workout.getStartTime().isAfter(now)) {
+            throw new BusinessConflictException("The workout session has already started");
+        }
+        if (bookingRepository.existsByWorkoutSessionIdAndMemberIdAndStatusIn(
+                workout.getId(), memberId, ACTIVE_STATUSES)) {
+            throw new BusinessConflictException("The member already has an active booking for this workout session");
+        }
+        if (bookingRepository.hasOverlappingBooking(
+                memberId, ACTIVE_STATUSES, workout.getStartTime(), workout.getEndTime())) {
+            throw new BusinessConflictException("The member already has an active booking at this time");
+        }
     }
 
     private Booking findBooking(Long id) {

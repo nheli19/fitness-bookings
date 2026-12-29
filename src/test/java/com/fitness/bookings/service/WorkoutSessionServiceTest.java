@@ -2,6 +2,7 @@ package com.fitness.bookings.service;
 
 import com.fitness.bookings.dto.WorkoutSessionRequest;
 import com.fitness.bookings.dto.WorkoutSessionResponse;
+import com.fitness.bookings.entity.Booking;
 import com.fitness.bookings.entity.Trainer;
 import com.fitness.bookings.entity.WorkoutSession;
 import com.fitness.bookings.entity.WorkoutType;
@@ -9,6 +10,7 @@ import com.fitness.bookings.exception.BadRequestException;
 import com.fitness.bookings.exception.BusinessConflictException;
 import com.fitness.bookings.exception.ResourceNotFoundException;
 import com.fitness.bookings.mapper.WorkoutSessionMapper;
+import com.fitness.bookings.repository.BookingRepository;
 import com.fitness.bookings.repository.TrainerLockRepository;
 import com.fitness.bookings.repository.WorkoutSessionRepository;
 import com.fitness.bookings.repository.WorkoutTypeRepository;
@@ -24,6 +26,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import static com.fitness.bookings.entity.BookingStatus.CONFIRMED;
+import static com.fitness.bookings.entity.BookingStatus.WAITLISTED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
@@ -31,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -48,6 +53,8 @@ class WorkoutSessionServiceTest {
     private TrainerLockRepository trainerLockRepository;
     @Mock
     private WorkoutTypeRepository workoutTypeRepository;
+    @Mock
+    private BookingRepository bookingRepository;
 
     private WorkoutSessionService service;
     private WorkoutType yoga;
@@ -57,7 +64,8 @@ class WorkoutSessionServiceTest {
     @BeforeEach
     void setUp() {
         service = new WorkoutSessionService(
-                workoutSessionRepository, trainerLockRepository, workoutTypeRepository, new WorkoutSessionMapper());
+                workoutSessionRepository, trainerLockRepository, workoutTypeRepository, bookingRepository,
+                new WorkoutSessionMapper());
 
         yoga = new WorkoutType("Yoga", null);
         yoga.setId(TYPE_ID);
@@ -233,6 +241,44 @@ class WorkoutSessionServiceTest {
     }
 
     @Test
+    void updatePromotesWaitingMembersInQueueOrderUntilSessionIsFull() {
+        session.setMaxCapacity(1);
+        reserveSpots(1);
+        Booking first = waitingBooking();
+        Booking second = waitingBooking();
+        Booking third = waitingBooking();
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
+        givenTrainerAndTypeExist();
+        when(bookingRepository.findFirstByWorkoutSessionIdAndStatusOrderByCreatedAtAscIdAsc(SESSION_ID, WAITLISTED))
+                .thenReturn(Optional.of(first))
+                .thenReturn(Optional.of(second))
+                .thenReturn(Optional.of(third));
+        when(workoutSessionRepository.save(any())).then(returnsFirstArg());
+
+        WorkoutSessionResponse response = service.update(SESSION_ID, request(START, END, 3));
+
+        assertThat(response.bookedCount()).isEqualTo(3);
+        assertThat(first.getStatus()).isEqualTo(CONFIRMED);
+        assertThat(second.getStatus()).isEqualTo(CONFIRMED);
+        assertThat(third.getStatus()).isEqualTo(WAITLISTED);
+    }
+
+    @Test
+    void updateDoesNotLookForWaitingMembersWhenSessionStaysFull() {
+        session.setMaxCapacity(1);
+        reserveSpots(1);
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
+        givenTrainerAndTypeExist();
+        when(workoutSessionRepository.save(any())).then(returnsFirstArg());
+
+        service.update(SESSION_ID, request("Renamed", START, END, 1));
+
+        verifyNoInteractions(bookingRepository);
+    }
+
+    @Test
     void updateThrowsWhenStartChangesAndSessionHasBookings() {
         reserveSpots(1);
         givenSessionIdExists();
@@ -377,6 +423,10 @@ class WorkoutSessionServiceTest {
         for (int i = 0; i < count; i++) {
             session.reserveSpot();
         }
+    }
+
+    private Booking waitingBooking() {
+        return new Booking(null, session, WAITLISTED, START.minusDays(1));
     }
 
     private void givenTrainerAndTypeExist() {
