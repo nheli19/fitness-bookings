@@ -1,0 +1,158 @@
+package com.fitness.bookings.service;
+
+import com.fitness.bookings.dto.WorkoutSessionRequest;
+import com.fitness.bookings.dto.WorkoutSessionResponse;
+import com.fitness.bookings.entity.Trainer;
+import com.fitness.bookings.entity.WorkoutSession;
+import com.fitness.bookings.entity.WorkoutType;
+import com.fitness.bookings.exception.BadRequestException;
+import com.fitness.bookings.exception.BusinessConflictException;
+import com.fitness.bookings.exception.ResourceNotFoundException;
+import com.fitness.bookings.mapper.WorkoutSessionMapper;
+import com.fitness.bookings.repository.TrainerRepository;
+import com.fitness.bookings.repository.WorkoutSessionRepository;
+import com.fitness.bookings.repository.WorkoutTypeRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+@Service
+@Transactional(readOnly = true)
+public class WorkoutSessionService {
+
+    private final WorkoutSessionRepository workoutSessionRepository;
+    private final TrainerRepository trainerRepository;
+    private final WorkoutTypeRepository workoutTypeRepository;
+    private final WorkoutSessionMapper workoutSessionMapper;
+
+    public WorkoutSessionService(
+            WorkoutSessionRepository workoutSessionRepository,
+            TrainerRepository trainerRepository,
+            WorkoutTypeRepository workoutTypeRepository,
+            WorkoutSessionMapper workoutSessionMapper
+    ) {
+        this.workoutSessionRepository = workoutSessionRepository;
+        this.trainerRepository = trainerRepository;
+        this.workoutTypeRepository = workoutTypeRepository;
+        this.workoutSessionMapper = workoutSessionMapper;
+    }
+
+    public List<WorkoutSessionResponse> getAll() {
+        return workoutSessionRepository.findAll()
+                .stream()
+                .map(workoutSessionMapper::toResponse)
+                .toList();
+    }
+
+    public WorkoutSessionResponse getById(Long id) {
+        return workoutSessionMapper.toResponse(findSession(id));
+    }
+
+    @Transactional
+    public WorkoutSessionResponse create(WorkoutSessionRequest request) {
+        validateTimesAndCapacity(request);
+        Trainer trainer = findTrainer(request.trainerId());
+        WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
+        validateTrainerLeadsWorkoutType(trainer, workoutType);
+
+        if (workoutSessionRepository.existsByTrainerIdAndStartTimeBeforeAndEndTimeAfter(
+                trainer.getId(), request.endTime(), request.startTime())) {
+            throw trainerOverlap(trainer);
+        }
+
+        WorkoutSession workoutSession = workoutSessionMapper.toEntity(request, trainer, workoutType);
+        WorkoutSession saved = workoutSessionRepository.save(workoutSession);
+        return workoutSessionMapper.toResponse(saved);
+    }
+
+    @Transactional
+    public WorkoutSessionResponse update(Long id, WorkoutSessionRequest request) {
+        WorkoutSession existing = findSession(id);
+        validateTimesAndCapacity(request);
+        Trainer trainer = findTrainer(request.trainerId());
+        WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
+        validateTrainerLeadsWorkoutType(trainer, workoutType);
+        validateBookingRestrictions(existing, request);
+
+        if (workoutSessionRepository.existsByTrainerIdAndStartTimeBeforeAndEndTimeAfterAndIdNot(
+                trainer.getId(), request.endTime(), request.startTime(), id)) {
+            throw trainerOverlap(trainer);
+        }
+
+        existing.setTitle(request.title().trim());
+        existing.setStartTime(request.startTime());
+        existing.setEndTime(request.endTime());
+        existing.setMaxCapacity(request.maxCapacity());
+        existing.setTrainer(trainer);
+        existing.setWorkoutType(workoutType);
+
+        WorkoutSession updated = workoutSessionRepository.save(existing);
+        return workoutSessionMapper.toResponse(updated);
+    }
+
+    @Transactional
+    public void delete(Long id) {
+        WorkoutSession existing = findSession(id);
+        if (existing.getBookedCount() > 0) {
+            throw new BusinessConflictException("Workout session with bookings cannot be deleted");
+        }
+        workoutSessionRepository.delete(existing);
+    }
+
+    private WorkoutSession findSession(Long id) {
+        return workoutSessionRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Workout session not found with id: " + id));
+    }
+
+    private Trainer findTrainer(Long id) {
+        return trainerRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Trainer not found with id: " + id));
+    }
+
+    private WorkoutType findWorkoutType(Long id) {
+        return workoutTypeRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Workout type not found with id: " + id));
+    }
+
+    private void validateTimesAndCapacity(WorkoutSessionRequest request) {
+        if (!request.startTime().isAfter(LocalDateTime.now())) {
+            throw new BadRequestException("Start time must be in the future");
+        }
+        if (!request.endTime().isAfter(request.startTime())) {
+            throw new BadRequestException("End time must be after start time");
+        }
+        if (request.maxCapacity() < 1) {
+            throw new BadRequestException("Max capacity must be at least 1");
+        }
+    }
+
+    private void validateTrainerLeadsWorkoutType(Trainer trainer, WorkoutType workoutType) {
+        boolean leadsWorkoutType = trainer.getWorkoutTypes()
+                .stream()
+                .anyMatch(type -> type.getId().equals(workoutType.getId()));
+        if (!leadsWorkoutType) {
+            throw new BusinessConflictException(
+                    "Trainer with id " + trainer.getId() + " does not lead workout type: " + workoutType.getName());
+        }
+    }
+
+    private void validateBookingRestrictions(WorkoutSession existing, WorkoutSessionRequest request) {
+        if (request.maxCapacity() < existing.getBookedCount()) {
+            throw new BusinessConflictException(
+                    "Max capacity cannot be less than the booked count: " + existing.getBookedCount());
+        }
+
+        boolean timesChanged = !existing.getStartTime().equals(request.startTime())
+                || !existing.getEndTime().equals(request.endTime());
+        if (existing.getBookedCount() > 0 && timesChanged) {
+            throw new BusinessConflictException("Times of a workout session with bookings cannot be changed");
+        }
+    }
+
+    private BusinessConflictException trainerOverlap(Trainer trainer) {
+        return new BusinessConflictException(
+                "Trainer with id " + trainer.getId() + " already has a workout session at this time");
+    }
+}
