@@ -51,6 +51,14 @@ public class WorkoutSessionService {
         return workoutSessionMapper.toResponse(findSession(id));
     }
 
+    public List<WorkoutSessionResponse> findAvailable(Long workoutTypeId, LocalDateTime from, LocalDateTime to) {
+        if (!from.isBefore(to)) {
+            throw new BadRequestException("The from time must be before to");
+        }
+        return workoutSessionRepository.findAvailable(workoutTypeId, from, to, LocalDateTime.now())
+                .stream().map(workoutSessionMapper::toResponse).toList();
+    }
+
     @Transactional
     public WorkoutSessionResponse create(WorkoutSessionRequest request) {
         validateTimesAndCapacity(request);
