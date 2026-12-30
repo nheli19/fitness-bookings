@@ -2,6 +2,7 @@ package com.fitness.bookings.service;
 
 import com.fitness.bookings.dto.WorkoutSessionRequest;
 import com.fitness.bookings.dto.WorkoutSessionResponse;
+import com.fitness.bookings.entity.Booking;
 import com.fitness.bookings.entity.Trainer;
 import com.fitness.bookings.entity.WorkoutSession;
 import com.fitness.bookings.entity.WorkoutType;
@@ -9,6 +10,7 @@ import com.fitness.bookings.exception.BadRequestException;
 import com.fitness.bookings.exception.BusinessConflictException;
 import com.fitness.bookings.exception.ResourceNotFoundException;
 import com.fitness.bookings.mapper.WorkoutSessionMapper;
+import com.fitness.bookings.repository.BookingRepository;
 import com.fitness.bookings.repository.TrainerLockRepository;
 import com.fitness.bookings.repository.WorkoutSessionRepository;
 import com.fitness.bookings.repository.WorkoutTypeRepository;
@@ -18,6 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
+
+import static com.fitness.bookings.entity.BookingStatus.WAITLISTED;
 
 @Service
 @Transactional(readOnly = true)
@@ -26,17 +31,20 @@ public class WorkoutSessionService {
     private final WorkoutSessionRepository workoutSessionRepository;
     private final TrainerLockRepository trainerLockRepository;
     private final WorkoutTypeRepository workoutTypeRepository;
+    private final BookingRepository bookingRepository;
     private final WorkoutSessionMapper workoutSessionMapper;
 
     public WorkoutSessionService(
             WorkoutSessionRepository workoutSessionRepository,
             TrainerLockRepository trainerLockRepository,
             WorkoutTypeRepository workoutTypeRepository,
+            BookingRepository bookingRepository,
             WorkoutSessionMapper workoutSessionMapper
     ) {
         this.workoutSessionRepository = workoutSessionRepository;
         this.trainerLockRepository = trainerLockRepository;
         this.workoutTypeRepository = workoutTypeRepository;
+        this.bookingRepository = bookingRepository;
         this.workoutSessionMapper = workoutSessionMapper;
     }
 
@@ -63,6 +71,8 @@ public class WorkoutSessionService {
     public WorkoutSessionResponse create(WorkoutSessionRequest request) {
         validateTimesAndCapacity(request);
         Trainer trainer = findTrainerForUpdate(request.trainerId());
+        // Waiting for the lock can take time, so the start time is checked again with the current time.
+        validateStartIsInTheFuture(request);
         WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
         validateTrainerLeadsWorkoutType(trainer, workoutType);
 
@@ -87,6 +97,9 @@ public class WorkoutSessionService {
         // Lock order: trainer first, then workout session.
         Trainer trainer = findTrainerForUpdate(request.trainerId());
         WorkoutSession existing = findSessionForUpdate(id);
+        // Waiting for the locks can take time, so the start times are checked again with the current time.
+        validateNotStarted(existing);
+        validateStartIsInTheFuture(request);
         WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
         validateTrainerLeadsWorkoutType(trainer, workoutType);
         validateBookingRestrictions(existing, request, workoutType);
@@ -102,6 +115,7 @@ public class WorkoutSessionService {
         existing.setMaxCapacity(request.maxCapacity());
         existing.setTrainer(trainer);
         existing.setWorkoutType(workoutType);
+        promoteWaitingMembers(existing);
 
         WorkoutSession updated = workoutSessionRepository.save(existing);
         return workoutSessionMapper.toResponse(updated);
@@ -118,6 +132,20 @@ public class WorkoutSessionService {
             workoutSessionRepository.flush();
         } catch (DataIntegrityViolationException exception) {
             throw new BusinessConflictException("Workout session with booking history cannot be deleted");
+        }
+    }
+
+    // Call only while the session row is locked. Members are not locked here (that would break the lock order)
+    // and do not need to be: a waitlisted booking is already active, so confirming it cannot cause an overlap.
+    private void promoteWaitingMembers(WorkoutSession workoutSession) {
+        while (workoutSession.hasFreeSpot()) {
+            Optional<Booking> next = bookingRepository.findFirstByWorkoutSessionIdAndStatusOrderByCreatedAtAscIdAsc(
+                    workoutSession.getId(), WAITLISTED);
+            if (next.isEmpty()) {
+                return;
+            }
+            workoutSession.reserveSpot();
+            next.get().confirm();
         }
     }
 
@@ -142,14 +170,24 @@ public class WorkoutSessionService {
     }
 
     private void validateTimesAndCapacity(WorkoutSessionRequest request) {
-        if (!request.startTime().isAfter(LocalDateTime.now())) {
-            throw new BadRequestException("Start time must be in the future");
-        }
+        validateStartIsInTheFuture(request);
         if (!request.endTime().isAfter(request.startTime())) {
             throw new BadRequestException("End time must be after start time");
         }
         if (request.maxCapacity() < 1) {
             throw new BadRequestException("Max capacity must be at least 1");
+        }
+    }
+
+    private void validateStartIsInTheFuture(WorkoutSessionRequest request) {
+        if (!request.startTime().isAfter(LocalDateTime.now())) {
+            throw new BadRequestException("Start time must be in the future");
+        }
+    }
+
+    private void validateNotStarted(WorkoutSession workoutSession) {
+        if (!workoutSession.getStartTime().isAfter(LocalDateTime.now())) {
+            throw new BusinessConflictException("The workout session has already started");
         }
     }
 
