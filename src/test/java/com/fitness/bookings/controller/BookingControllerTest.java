@@ -67,6 +67,21 @@ class BookingControllerTest {
         verifyNoInteractions(bookingService);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"memberId\":1,",
+            "{\"memberId\":\"invalid\",\"workoutSessionId\":2}",
+            ""
+    })
+    void createReturns400ForUnreadableRequestBody(String json) throws Exception {
+        sendCreate(json)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message").value("Request body is missing or invalid"));
+        verifyNoInteractions(bookingService);
+    }
+
     @Test
     void createReturns404WhenMemberOrSessionIsMissing() throws Exception {
         when(bookingService.create(REQUEST)).thenThrow(new ResourceNotFoundException("Member not found with id: 1"));
