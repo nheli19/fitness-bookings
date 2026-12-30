@@ -13,9 +13,15 @@ import com.fitness.bookings.mapper.BookingMapper;
 import com.fitness.bookings.repository.BookingRepository;
 import com.fitness.bookings.repository.MemberRepository;
 import com.fitness.bookings.repository.WorkoutSessionRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -28,18 +34,28 @@ import static com.fitness.bookings.entity.BookingStatus.WAITLISTED;
 public class BookingService {
 
     private static final List<BookingStatus> ACTIVE_STATUSES = List.of(CONFIRMED, WAITLISTED);
+    private static final Duration LATE_CANCELLATION_WINDOW = Duration.ofHours(24);
 
     private final BookingRepository bookingRepository;
     private final MemberRepository memberRepository;
     private final WorkoutSessionRepository workoutSessionRepository;
     private final BookingMapper bookingMapper;
+    private final Clock clock;
+    private final BigDecimal lateCancellationFee;
 
     public BookingService(BookingRepository bookingRepository, MemberRepository memberRepository,
-                          WorkoutSessionRepository workoutSessionRepository, BookingMapper bookingMapper) {
+                          WorkoutSessionRepository workoutSessionRepository, BookingMapper bookingMapper,
+                          Clock clock,
+                          @Value("${fitness.booking.late-cancellation-fee-eur}") BigDecimal lateCancellationFee) {
         this.bookingRepository = bookingRepository;
         this.memberRepository = memberRepository;
         this.workoutSessionRepository = workoutSessionRepository;
         this.bookingMapper = bookingMapper;
+        this.clock = clock;
+        this.lateCancellationFee = lateCancellationFee.setScale(2, RoundingMode.UNNECESSARY);
+        if (this.lateCancellationFee.signum() <= 0 || this.lateCancellationFee.precision() > 12) {
+            throw new IllegalArgumentException("The late cancellation fee must be positive and fit in a booking fee");
+        }
     }
 
     public List<BookingResponse> search(Long workoutSessionId, Long memberId, BookingStatus status) {
@@ -63,7 +79,7 @@ public class BookingService {
                 .orElseThrow(() -> new ResourceNotFoundException("Workout session not found with id: " + workoutSessionId));
 
         // Check the start time against the clock after waiting for both locks.
-        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
         validateBooking(memberId, workout, now);
 
         BookingStatus status = WAITLISTED;
@@ -82,7 +98,7 @@ public class BookingService {
 
         // Lock the member before the workout session and load the booking after both locks are held.
         Long memberId = references.getMemberId();
-        memberRepository.findByIdForUpdate(memberId)
+        Member member = memberRepository.findByIdForUpdate(memberId)
                 .orElseThrow(() -> new ResourceNotFoundException("Member not found with id: " + memberId));
         Long workoutSessionId = references.getWorkoutSessionId();
         WorkoutSession workout = workoutSessionRepository.findByIdForUpdate(workoutSessionId)
@@ -93,13 +109,23 @@ public class BookingService {
             return new BookingCancellationResponse(bookingMapper.toResponse(booking), null);
         }
 
-        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
-        if (!workout.getStartTime().isAfter(now)) {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Instant workoutStart = workout.getStartTime().atZone(clock.getZone()).toInstant();
+        if (!workoutStart.isAfter(now)) {
             throw new BusinessConflictException("The workout session has already started");
         }
 
+        boolean confirmed = booking.getStatus() == CONFIRMED;
+        LocalDateTime cancelledAt = LocalDateTime.ofInstant(now, clock.getZone());
+        if (confirmed && workoutStart.isBefore(now.plus(LATE_CANCELLATION_WINDOW))) {
+            booking.cancelLate(cancelledAt, lateCancellationFee);
+            member.addPenaltyFee(lateCancellationFee);
+        } else {
+            booking.cancel(cancelledAt);
+        }
+
         BookingResponse promotedBooking = null;
-        if (booking.getStatus() == CONFIRMED) {
+        if (confirmed) {
             workout.releaseSpot();
             promotedBooking = bookingRepository
                     .findFirstByWorkoutSessionIdAndStatusOrderByIdAsc(workoutSessionId, WAITLISTED)
@@ -110,7 +136,6 @@ public class BookingService {
                     })
                     .orElse(null);
         }
-        booking.cancel(now);
         return new BookingCancellationResponse(bookingMapper.toResponse(booking), promotedBooking);
     }
 

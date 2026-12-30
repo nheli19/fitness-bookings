@@ -65,7 +65,8 @@ public class BookingController {
     }
 
     @PostMapping("/{id}/cancel")
-    @Operation(summary = "Cancel a booking and promote the first waiting member when a seat opens")
+    @Operation(summary = "Cancel a booking and promote the first waiting member when a seat opens",
+            description = "A confirmed booking cancelled less than 24 hours before the workout incurs a late fee.")
     public BookingCancellationResponse cancel(@PathVariable Long id) {
         return bookingService.cancel(id);
     }
