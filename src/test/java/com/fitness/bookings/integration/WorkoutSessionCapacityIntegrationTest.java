@@ -11,7 +11,6 @@ import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -111,25 +110,6 @@ class WorkoutSessionCapacityIntegrationTest extends PostgresIntegrationTest {
         } finally {
             executor.shutdownNow();
         }
-    }
-
-    private void waitUntilAnotherTransactionIsBlockedByThisOne() {
-        long deadline = System.nanoTime() + Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS).toNanos();
-        while (System.nanoTime() < deadline) {
-            Integer blocked = jdbcTemplate.queryForObject(
-                    "select count(*) from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))",
-                    Integer.class);
-            if (blocked != null && blocked > 0) {
-                return;
-            }
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(ex);
-            }
-        }
-        throw new AssertionError("The request did not wait for the workout session lock");
     }
 
     private int bookedCountInDatabase(Long id) {

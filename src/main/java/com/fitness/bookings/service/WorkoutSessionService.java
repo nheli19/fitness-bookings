@@ -71,6 +71,8 @@ public class WorkoutSessionService {
     public WorkoutSessionResponse create(WorkoutSessionRequest request) {
         validateTimesAndCapacity(request);
         Trainer trainer = findTrainerForUpdate(request.trainerId());
+        // Waiting for the lock can take time, so the start time is checked again with the current time.
+        validateStartIsInTheFuture(request);
         WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
         validateTrainerLeadsWorkoutType(trainer, workoutType);
 
@@ -95,6 +97,9 @@ public class WorkoutSessionService {
         // Lock order: trainer first, then workout session.
         Trainer trainer = findTrainerForUpdate(request.trainerId());
         WorkoutSession existing = findSessionForUpdate(id);
+        // Waiting for the locks can take time, so the start times are checked again with the current time.
+        validateNotStarted(existing);
+        validateStartIsInTheFuture(request);
         WorkoutType workoutType = findWorkoutType(request.workoutTypeId());
         validateTrainerLeadsWorkoutType(trainer, workoutType);
         validateBookingRestrictions(existing, request, workoutType);
@@ -165,14 +170,24 @@ public class WorkoutSessionService {
     }
 
     private void validateTimesAndCapacity(WorkoutSessionRequest request) {
-        if (!request.startTime().isAfter(LocalDateTime.now())) {
-            throw new BadRequestException("Start time must be in the future");
-        }
+        validateStartIsInTheFuture(request);
         if (!request.endTime().isAfter(request.startTime())) {
             throw new BadRequestException("End time must be after start time");
         }
         if (request.maxCapacity() < 1) {
             throw new BadRequestException("Max capacity must be at least 1");
+        }
+    }
+
+    private void validateStartIsInTheFuture(WorkoutSessionRequest request) {
+        if (!request.startTime().isAfter(LocalDateTime.now())) {
+            throw new BadRequestException("Start time must be in the future");
+        }
+    }
+
+    private void validateNotStarted(WorkoutSession workoutSession) {
+        if (!workoutSession.getStartTime().isAfter(LocalDateTime.now())) {
+            throw new BusinessConflictException("The workout session has already started");
         }
     }
 

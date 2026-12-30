@@ -5,8 +5,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -91,6 +93,23 @@ class WorkoutSessionIntegrationTest extends PostgresIntegrationTest {
                 .hasSize(requests - 1)
                 .doesNotHaveDuplicates()
                 .isSubsetOf(originalStarts);
+    }
+
+    @Test
+    void createIsRejectedWhenStartPassesWhileWaitingForTrainerLock() throws Exception {
+        // The first request also warms up the application, so the next one reaches the lock before its start.
+        assertThat(create(START, START.plusHours(1))).isEqualTo(201);
+        LocalDateTime start = LocalDateTime.now().plusSeconds(3).truncatedTo(ChronoUnit.MICROS);
+
+        MockHttpServletResponse response = sendAndHoldLockUntil(start, "trainers", trainer.getId(),
+                () -> mockMvc.perform(post(URL)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(sessionJson(start, start.plusHours(1), 10)))
+                        .andReturn().getResponse());
+
+        assertThat(response.getStatus()).isEqualTo(400);
+        assertThat(response.getContentAsString()).contains("Start time must be in the future");
+        assertThat(startTimesInDatabase()).containsExactly(START);
     }
 
     private void assertOnlyOneSucceeded(List<Integer> statuses, int successStatus, int requests) {

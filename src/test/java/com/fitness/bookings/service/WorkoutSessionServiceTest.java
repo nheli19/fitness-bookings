@@ -137,6 +137,19 @@ class WorkoutSessionServiceTest {
     }
 
     @Test
+    void createThrowsWhenStartPassesWhileWaitingForLock() {
+        LocalDateTime start = LocalDateTime.now().plusSeconds(1);
+        when(trainerLockRepository.findByIdForUpdate(TRAINER_ID)).thenAnswer(invocation -> {
+            while (!LocalDateTime.now().isAfter(start)) {
+                Thread.sleep(20);
+            }
+            return Optional.of(trainer);
+        });
+
+        assertCreateFails(request(start, END, 10), BadRequestException.class, "Start time must be in the future");
+    }
+
+    @Test
     void createThrowsWhenEndEqualsStart() {
         assertCreateFails(request(START, START, 10), BadRequestException.class, "End time");
     }
@@ -262,6 +275,34 @@ class WorkoutSessionServiceTest {
         assertThat(first.getStatus()).isEqualTo(CONFIRMED);
         assertThat(second.getStatus()).isEqualTo(CONFIRMED);
         assertThat(third.getStatus()).isEqualTo(WAITLISTED);
+    }
+
+    @Test
+    void updateThrowsWhenSessionHasStarted() {
+        session.setStartTime(LocalDateTime.now().minusSeconds(1));
+        givenSessionIdExists();
+        givenSessionCanBeLocked();
+        when(trainerLockRepository.findByIdForUpdate(TRAINER_ID)).thenReturn(Optional.of(trainer));
+
+        assertUpdateFails(request(START, END, 20), BusinessConflictException.class, "already started");
+        assertThat(session.getMaxCapacity()).isEqualTo(10);
+        verifyNoInteractions(bookingRepository);
+    }
+
+    @Test
+    void updateThrowsWhenNewStartPassesWhileWaitingForLock() {
+        LocalDateTime newStart = LocalDateTime.now().plusSeconds(1);
+        givenSessionIdExists();
+        when(trainerLockRepository.findByIdForUpdate(TRAINER_ID)).thenReturn(Optional.of(trainer));
+        when(workoutSessionRepository.findByIdForUpdate(SESSION_ID)).thenAnswer(invocation -> {
+            while (!LocalDateTime.now().isAfter(newStart)) {
+                Thread.sleep(20);
+            }
+            return Optional.of(session);
+        });
+
+        assertUpdateFails(request(newStart, END, 10), BadRequestException.class, "Start time");
+        assertThat(session.getStartTime()).isEqualTo(START);
     }
 
     @Test

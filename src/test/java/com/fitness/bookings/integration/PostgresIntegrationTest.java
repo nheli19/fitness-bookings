@@ -16,7 +16,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +57,8 @@ abstract class PostgresIntegrationTest {
     private TrainerRepository trainerRepository;
     @Autowired
     private WorkoutTypeRepository workoutTypeRepository;
+    @Autowired
+    private TransactionTemplate transaction;
 
     protected WorkoutType workoutType;
     protected Trainer trainer;
@@ -107,6 +111,48 @@ abstract class PostgresIntegrationTest {
                   "workoutTypeId": %d
                 }
                 """.formatted(start, end, maxCapacity, trainer.getId(), workoutType.getId());
+    }
+
+    /** Call inside a transaction that holds a lock which another request needs. */
+    protected void waitUntilAnotherTransactionIsBlockedByThisOne() {
+        long deadline = System.nanoTime() + Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS).toNanos();
+        while (System.nanoTime() < deadline) {
+            Integer blocked = jdbcTemplate.queryForObject(
+                    "select count(*) from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))",
+                    Integer.class);
+            if (blocked != null && blocked > 0) {
+                return;
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(ex);
+            }
+        }
+        throw new AssertionError("The request did not wait for the lock");
+    }
+
+    /** The request starts waiting for the locked row before the given time and gets the lock only after it. */
+    protected <T> T sendAndHoldLockUntil(
+            LocalDateTime time, String table, Long id, Callable<T> request) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<T> response = transaction.execute(status -> {
+                jdbcTemplate.queryForList("select id from " + table + " where id = ? for update", id);
+                Future<T> pending = executor.submit(request);
+                waitUntilAnotherTransactionIsBlockedByThisOne();
+                assertThat(LocalDateTime.now()).as("the request must be waiting before the start").isBefore(time);
+                jdbcTemplate.queryForList("select pg_sleep(?)",
+                        Duration.between(LocalDateTime.now(), time).toMillis() / 1000.0 + 0.1);
+                assertThat(LocalDateTime.now()).isAfter(time);
+                assertThat(pending.isDone()).isFalse();
+                return pending;
+            });
+            return response.get(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     /** Starts all tasks at the same moment, each in its own thread, and returns their results. */

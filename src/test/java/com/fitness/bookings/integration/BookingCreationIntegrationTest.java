@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -21,9 +22,11 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 
@@ -288,6 +291,37 @@ class BookingCreationIntegrationTest extends PostgresIntegrationTest {
         assertThat(httpStatuses(responses)).containsExactly(200, 200);
         assertThat(membersWith(session, CONFIRMED)).isEqualTo(waiting.subList(0, 2));
         assertThat(membersWith(session, WAITLISTED)).containsExactly(waiting.get(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"trainers", "workout_sessions"})
+    void capacityIncreaseIsRejectedWhenSessionStartsWhileWaitingForLock(String lockedTable) throws Exception {
+        Long session = saveSession(START, 1);
+        book(newMember(), session);
+        bookNewMembers(session, 2);
+        LocalDateTime start = LocalDateTime.now().plusSeconds(3).truncatedTo(ChronoUnit.MICROS);
+        jdbcTemplate.update("update workout_sessions set start_time = ?, end_time = ? where id = ?",
+                start, start.plusHours(1), session);
+        List<Map<String, Object>> sessionBefore = sessionRow(session);
+        List<Map<String, Object>> bookingsBefore = bookingRows(session);
+        Long lockedId = lockedTable.equals("trainers") ? trainer.getId() : session;
+
+        MockHttpServletResponse response = sendAndHoldLockUntil(start, lockedTable, lockedId,
+                () -> send(put("/api/workout-sessions/{id}", session), sessionJson(start, start.plusHours(1), 3)));
+
+        assertError(response, 409, "The workout session has already started");
+        assertThat(sessionRow(session)).isEqualTo(sessionBefore);
+        assertThat(bookingRows(session)).isEqualTo(bookingsBefore);
+        assertThat(bookedCount(session)).isEqualTo(1);
+        assertThat(membersWith(session, WAITLISTED)).hasSize(2);
+    }
+
+    private List<Map<String, Object>> sessionRow(Long sessionId) {
+        return jdbcTemplate.queryForList("select * from workout_sessions where id = ?", sessionId);
+    }
+
+    private List<Map<String, Object>> bookingRows(Long sessionId) {
+        return jdbcTemplate.queryForList("select * from bookings where workout_session_id = ? order by id", sessionId);
     }
 
     private void assertConcurrentBookings(int members, int capacity) throws Exception {
