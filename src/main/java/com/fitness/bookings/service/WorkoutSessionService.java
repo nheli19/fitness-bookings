@@ -139,7 +139,7 @@ public class WorkoutSessionService {
     // and do not need to be: a waitlisted booking is already active, so confirming it cannot cause an overlap.
     private void promoteWaitingMembers(WorkoutSession workoutSession) {
         while (workoutSession.hasFreeSpot()) {
-            Optional<Booking> next = bookingRepository.findFirstByWorkoutSessionIdAndStatusOrderByCreatedAtAscIdAsc(
+            Optional<Booking> next = bookingRepository.findFirstByWorkoutSessionIdAndStatusOrderByIdAsc(
                     workoutSession.getId(), WAITLISTED);
             if (next.isEmpty()) {
                 return;

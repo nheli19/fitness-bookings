@@ -18,7 +18,8 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     boolean existsByWorkoutSessionIdAndMemberIdAndStatusIn(
             Long workoutSessionId, Long memberId, Collection<BookingStatus> statuses);
 
-    Optional<Booking> findFirstByWorkoutSessionIdAndStatusOrderByCreatedAtAscIdAsc(
+    // Booking IDs are assigned in join order while the workout session is locked.
+    Optional<Booking> findFirstByWorkoutSessionIdAndStatusOrderByIdAsc(
             Long workoutSessionId, BookingStatus status);
 
     @Query("""
