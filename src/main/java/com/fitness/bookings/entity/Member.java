@@ -69,4 +69,8 @@ public class Member {
     public BigDecimal getTotalPenaltyFees() {
         return totalPenaltyFees;
     }
+
+    public void addPenaltyFee(BigDecimal fee) {
+        totalPenaltyFees = totalPenaltyFees.add(fee);
+    }
 }

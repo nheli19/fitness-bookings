@@ -16,11 +16,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -32,6 +34,7 @@ import java.util.concurrent.Callable;
 
 import static com.fitness.bookings.entity.BookingStatus.CANCELLED;
 import static com.fitness.bookings.entity.BookingStatus.CONFIRMED;
+import static com.fitness.bookings.entity.BookingStatus.LATE_CANCELLED;
 import static com.fitness.bookings.entity.BookingStatus.WAITLISTED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -49,6 +52,9 @@ class BookingCreationIntegrationTest extends PostgresIntegrationTest {
     private WorkoutSessionService workoutSessionService;
     @Autowired
     private TransactionTemplate transaction;
+
+    @Value("${fitness.booking.late-cancellation-fee-eur}")
+    private BigDecimal lateCancellationFee;
 
     private final List<Long> memberIds = new ArrayList<>();
 
@@ -309,6 +315,41 @@ class BookingCreationIntegrationTest extends PostgresIntegrationTest {
         assertThat(httpStatuses(responses)).containsExactly(200, 200);
         assertThat(membersWith(session, CONFIRMED)).isEqualTo(waiting.subList(0, 2));
         assertThat(membersWith(session, WAITLISTED)).containsExactly(waiting.get(2));
+    }
+
+    @Test
+    void concurrentLateCancellationsChargeOnceAndPromoteOnlyTheFirstWaitingMember() throws Exception {
+        Long session = saveSession(LocalDateTime.now().plusHours(2).truncatedTo(ChronoUnit.MICROS), 1);
+        Long member = newMember();
+        long confirmed = idOf(book(member, session));
+        long firstWaiting = idOf(book(newMember(), session));
+        long secondWaiting = idOf(book(newMember(), session));
+
+        List<MockHttpServletResponse> responses =
+                runConcurrently(List.of(() -> cancel(confirmed), () -> cancel(confirmed)));
+
+        assertThat(httpStatuses(responses)).containsExactly(200, 200);
+        List<Long> promotedIds = new ArrayList<>();
+        for (MockHttpServletResponse response : responses) {
+            String body = response.getContentAsString();
+            String status = JsonPath.read(body, "$.booking.status");
+            Number fee = JsonPath.read(body, "$.booking.penaltyFee");
+            Object promoted = JsonPath.read(body, "$.promotedBooking");
+            assertThat(status).isEqualTo("LATE_CANCELLED");
+            assertThat(new BigDecimal(fee.toString())).isEqualByComparingTo(lateCancellationFee);
+            if (promoted != null) {
+                Number promotedId = JsonPath.read(body, "$.promotedBooking.id");
+                promotedIds.add(promotedId.longValue());
+            }
+        }
+        assertThat(promotedIds).containsExactly(firstWaiting);
+        Booking cancelled = bookingRepository.findById(confirmed).orElseThrow();
+        assertThat(cancelled.getStatus()).isEqualTo(LATE_CANCELLED);
+        assertThat(cancelled.getPenaltyFee()).isEqualByComparingTo(lateCancellationFee);
+        assertThat(memberRepository.findById(member).orElseThrow().getTotalPenaltyFees())
+                .isEqualByComparingTo(lateCancellationFee);
+        assertThat(bookingRepository.findById(firstWaiting).orElseThrow().getStatus()).isEqualTo(CONFIRMED);
+        assertThat(bookingRepository.findById(secondWaiting).orElseThrow().getStatus()).isEqualTo(WAITLISTED);
     }
 
     @ParameterizedTest

@@ -19,3 +19,14 @@ $env:TEST_DB_USERNAME = 'postgres'
 $env:TEST_DB_PASSWORD = '<your PostgreSQL password>'
 .\mvnw.cmd test
 ```
+
+## Booking cancellations
+
+Cancelling a confirmed booking less than 24 hours before the session starts records a
+5.00 EUR penalty by default. Override the amount with the `LATE_CANCELLATION_FEE_EUR`
+environment variable. Confirmed bookings cancelled at least 24 hours before the
+session and all waitlist cancellations are free.
+
+The cancellation response includes the booking status and penalty fee. A late fee
+also appears in the member's `totalPenaltyFees`. Repeating a cancellation returns
+the existing result without adding another fee.

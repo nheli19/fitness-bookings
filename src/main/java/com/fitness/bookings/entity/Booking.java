@@ -63,6 +63,12 @@ public class Booking {
         status = BookingStatus.CANCELLED;
     }
 
+    public void cancelLate(LocalDateTime cancelledAt, BigDecimal fee) {
+        this.cancelledAt = cancelledAt;
+        this.penaltyFee = fee;
+        status = BookingStatus.LATE_CANCELLED;
+    }
+
     public void confirm() {
         status = BookingStatus.CONFIRMED;
     }
