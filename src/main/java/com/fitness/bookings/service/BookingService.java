@@ -62,7 +62,7 @@ public class BookingService {
         WorkoutSession workout = workoutSessionRepository.findByIdForUpdate(workoutSessionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Workout session not found with id: " + workoutSessionId));
 
-        // Taken after the locks, so the creation times follow the order in which members join the queue.
+        // Check the start time against the clock after waiting for both locks.
         LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
         validateBooking(memberId, workout, now);
 
@@ -102,7 +102,7 @@ public class BookingService {
         if (booking.getStatus() == CONFIRMED) {
             workout.releaseSpot();
             promotedBooking = bookingRepository
-                    .findFirstByWorkoutSessionIdAndStatusOrderByCreatedAtAscIdAsc(workoutSessionId, WAITLISTED)
+                    .findFirstByWorkoutSessionIdAndStatusOrderByIdAsc(workoutSessionId, WAITLISTED)
                     .map(next -> {
                         workout.reserveSpot();
                         next.confirm();

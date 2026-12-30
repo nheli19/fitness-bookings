@@ -230,6 +230,24 @@ class BookingCreationIntegrationTest extends PostgresIntegrationTest {
         assertThat(membersWith(session, WAITLISTED)).isEqualTo(waiting.subList(expectedPromotions, 3));
     }
 
+    @ParameterizedTest(name = "increase capacity = {0}")
+    @ValueSource(booleans = {false, true})
+    void promotionUsesJoinOrderWhenTimestampsGoBackwards(boolean increaseCapacity) throws Exception {
+        Long session = saveSession(START, 1);
+        long confirmed = idOf(book(newMember(), session));
+        long firstWaiting = idOf(book(newMember(), session));
+        long secondWaiting = idOf(book(newMember(), session));
+        LocalDateTime firstCreatedAt = bookingRepository.findById(firstWaiting).orElseThrow().getCreatedAt();
+        jdbcTemplate.update("update bookings set created_at = ? where id = ?",
+                firstCreatedAt.minusMinutes(30), secondWaiting);
+
+        MockHttpServletResponse response = increaseCapacity ? changeCapacity(session, 2) : cancel(confirmed);
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(bookingRepository.findById(firstWaiting).orElseThrow().getStatus()).isEqualTo(CONFIRMED);
+        assertThat(bookingRepository.findById(secondWaiting).orElseThrow().getStatus()).isEqualTo(WAITLISTED);
+    }
+
     @Test
     void promotionSkipsCancelledWaitingMembers() throws Exception {
         Long session = saveSession(START, 1);
@@ -434,7 +452,7 @@ class BookingCreationIntegrationTest extends PostgresIntegrationTest {
         return workoutSessionRepository.findById(sessionId).orElseThrow().getBookedCount();
     }
 
-    /** Member ids in queue order: creation time, then booking id. */
+    /** Member ids in the order returned by the booking history query. */
     private List<Long> membersWith(Long sessionId, BookingStatus status) {
         return bookingRepository.search(sessionId, null, status).stream()
                 .map(booking -> booking.getMember().getId()).toList();

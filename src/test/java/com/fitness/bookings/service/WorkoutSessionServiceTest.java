@@ -263,7 +263,7 @@ class WorkoutSessionServiceTest {
         givenSessionIdExists();
         givenSessionCanBeLocked();
         givenTrainerAndTypeExist();
-        when(bookingRepository.findFirstByWorkoutSessionIdAndStatusOrderByCreatedAtAscIdAsc(SESSION_ID, WAITLISTED))
+        when(bookingRepository.findFirstByWorkoutSessionIdAndStatusOrderByIdAsc(SESSION_ID, WAITLISTED))
                 .thenReturn(Optional.of(first))
                 .thenReturn(Optional.of(second))
                 .thenReturn(Optional.of(third));

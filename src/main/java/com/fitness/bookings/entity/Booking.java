@@ -18,7 +18,7 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "bookings", indexes = {
-        @Index(name = "idx_bookings_session_queue", columnList = "workout_session_id, status, created_at, id"),
+        @Index(name = "idx_bookings_session_status_id", columnList = "workout_session_id, status, id"),
         @Index(name = "idx_bookings_member_status", columnList = "member_id, status")
 })
 public class Booking {
